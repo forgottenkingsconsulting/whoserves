@@ -137,4 +137,6 @@ class TestLoopback(unittest.TestCase):
                 result = measure_http(self.engine["path"], url, "h1")
             self.assertEqual(result["outcome"], "error")
             self.assertEqual(result["curl_exit_code"], 60)
+            # curl versions differ in whether they retain the peer on TLS failure.
+            self.assertIn(result["metrics"]["remote_ip"], ("", "127.0.0.1"))
             self.assertFalse(result["response_received"])

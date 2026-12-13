@@ -46,3 +46,5 @@ Timings are cumulative milestones from curl request start, not additive phase du
 Redirects are reported but not followed by default. Following allows same-origin redirects and normal same-host HTTP-to-HTTPS upgrades; cross-origin destinations require explicit opt-in. HTTPS-to-HTTP downgrades, invalid destinations, loops and excessive redirect chains are blocked or reported. Attribution for the original response remains separate from redirect-hop attribution.
 
 Only investigate endpoints you are authorized to access. See [Security](../SECURITY.md) and [Automation](automation.md).
+
+A failed connection can still expose a peer IP, PTR and origin ASN in the NETWORK section, explicitly as context rather than attribution evidence. Use `--verbose` for curl exit and available TLS verification result. TLS verification remains mandatory; there is no insecure retry or automatic HTTP fallback. If curl does not report a peer, forward DNS is still displayed but is not used as a substitute for a connected address.

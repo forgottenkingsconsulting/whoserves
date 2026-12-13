@@ -43,6 +43,17 @@ class TestCollection(unittest.TestCase):
         self.assertEqual(metrics["remote_ip"], "192.0.2.133")
         self.assertEqual(headers["x-cache"], ["MISS, HIT, HIT"])
 
+    def test_failed_capture_peer_validation(self):
+        capture = CAPTURE.replace("http_code=200", "http_code=0")
+        metrics, _, complete = parse_capture(capture)
+        self.assertFalse(complete)
+        self.assertEqual(metrics["remote_ip"], "192.0.2.133")
+        with self.assertRaises(ValueError):
+            parse_capture(capture.replace("remote_ip=192.0.2.133", "remote_ip=invalid"))
+        metrics, _, complete = parse_capture(capture.replace("remote_ip=192.0.2.133", "remote_ip="))
+        self.assertFalse(complete)
+        self.assertEqual(metrics["remote_ip"], "")
+
     def test_incomplete_capture(self):
         with self.assertRaises(ValueError):
             parse_capture("invalid output")

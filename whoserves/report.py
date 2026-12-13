@@ -273,9 +273,16 @@ def render(report, verbose=False):
             continue
 
         if outcome not in ("response", "body_limited"):
+            peer = metrics.get("remote_ip")
+            suffix = f" IP={safe(peer)}" if peer else ""
             lines.append(
-                f"[ERROR] {name:9} {safe(result['error'] or outcome)}"
+                f"[ERROR] {name:9} {safe(result['error'] or outcome)}{suffix}"
             )
+            if verbose:
+                lines.append(f"       curl exit:  {result['curl_exit_code']}")
+                verify = metrics.get("ssl_verify_result")
+                if verify not in (None, 0, "0", ""):
+                    lines.append(f"       TLS verify result: {safe(verify)}")
             continue
 
         status = result["http_status"]
@@ -390,6 +397,12 @@ def render(report, verbose=False):
                 f"{path['state']}"
             )
 
+            if path["state"] == "NOT_OBSERVED":
+                peer = hop["http"]["metrics"].get("remote_ip")
+                if peer:
+                    lines.append(f"    IP={safe(peer)} (diagnostic context only)")
+                if hop["http"].get("error"):
+                    lines.append("    Error: " + safe(hop["http"]["error"]))
             lines.extend("    " + line for line in attribution_explanation(path))
             if path["state"] == "UNKNOWN":
                 for lead in origin_leads(path):
@@ -490,8 +503,15 @@ def render(report, verbose=False):
 
     lines.extend(["", "NETWORK"])
 
+    contexts = report["network"].get("address_context", {})
     for ip, record in report["network"]["addresses"].items():
+        context = contexts.get(ip, {})
+        failed_only = context.get("failed_response") and not context.get("usable_response")
         lines.append(f"  {safe(ip)}")
+        if failed_only:
+            lines.append("    Failed connection context only — no usable HTTP response; not attribution evidence.")
+        elif context.get("failed_response"):
+            lines.append("    Shared with a failed path; only usable responses qualify for attribution.")
 
         for origin in record["origins"]:
             for asn in origin["asns"]:
@@ -504,7 +524,7 @@ def render(report, verbose=False):
                 )
                 lines.append(f"    Prefix: {safe(origin['prefix'])}")
 
-        if verbose:
+        if verbose or failed_only:
             origin_lookup = record.get("origin_lookup")
             if origin_lookup is not None:
                 lines.append(f"    Origin lookup: {safe(origin_lookup['status'])}; "
@@ -519,6 +539,13 @@ def render(report, verbose=False):
             for answer in record["ptr"]["answers"]:
                 if answer["type"] == "PTR":
                     lines.append(f"    PTR: {safe(answer['value'])}")
+
+    for record in report["network"].get("skipped", []):
+        ip = record["ip"]
+        if contexts.get(ip, {}).get("failed_response"):
+            lines.append(f"  {safe(ip)} — enrichment skipped: {safe(record['reason'])}")
+    if not report["network"]["addresses"] and not contexts:
+        lines.append("  No connected IP available for enrichment.")
 
     if not verbose and report["dns"]:
         lines.extend(["", "DNS ADDRESSES"])

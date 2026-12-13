@@ -121,6 +121,8 @@ def parse_capture(output):
 
     status = int(metrics["http_code"])
     if not 200 <= status <= 599:
+        if metrics["remote_ip"]:
+            ipaddress.ip_address(metrics["remote_ip"])
         if metrics["remote_port"] in ("-1", "0"):
             metrics["remote_port"] = ""
         return metrics, headers, False

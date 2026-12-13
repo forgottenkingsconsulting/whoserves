@@ -458,16 +458,33 @@ def investigate(args, host, url, engine, registry):
                 redirect["state"] = "complete"
                 break
 
-    # enrich each connected address only once
-    ips = sorted({
-        result["metrics"]["remote_ip"]
-        for result in observations
-        if usable(result) and result["metrics"].get("remote_ip")
-    })
+    # Enrich actual curl-reported peers, including failed transfers. Give
+    # usable responses priority under the existing lookup and time limits.
+    address_context = {}
+    for result in observations:
+        if result["outcome"] == "skipped":
+            continue
+        raw_ip = result["metrics"].get("remote_ip")
+        if not raw_ip:
+            continue
+        try:
+            ip = str(ipaddress.ip_address(raw_ip))
+        except ValueError:
+            continue
+        context = address_context.setdefault(ip, {
+            "usable_response": False, "failed_response": False,
+        })
+        context["usable_response" if usable(result) else "failed_response"] = True
 
+    ips = sorted(address_context, key=lambda ip: (
+        not address_context[ip]["usable_response"], ip
+    ))
     network = collect_network(
         ips, args.resolver, lookup_asn=not args.no_asn
     )
+    # Context is not a provider vote. attribute_path still requires a
+    # usable response before inspecting any network or DNS evidence.
+    network["address_context"] = address_context
 
     attribution = attribute(
         host, results, dns, network, registry
