@@ -1,0 +1,347 @@
+{
+  "schema_version": 1,
+  "networks": {
+    "akamai": {
+      "display": "Akamai",
+      "aliases": [
+        "akamai"
+      ],
+      "cname_patterns": [
+        ".edgekey.net",
+        ".edgesuite.net",
+        ".akamaiedge.net",
+        ".akamai.net",
+        ".akamaihd.net"
+      ],
+      "ptr_patterns": [
+        "akamai",
+        "akamaitechnologies",
+        "akamaiedge"
+      ],
+      "asns": [
+        12222,
+        16625,
+        20940,
+        34164,
+        35994
+      ],
+      "as_name_patterns": [
+        "AKAMAI"
+      ],
+      "header_names": [
+        "akamai-cache-status",
+        "akamai-grn"
+      ],
+      "header_prefixes": [],
+      "header_values": {
+        "server": [
+          "akamaighost"
+        ]
+      }
+    },
+    "cloudflare": {
+      "display": "Cloudflare",
+      "aliases": [
+        "cloudflare",
+        "cf"
+      ],
+      "cname_patterns": [
+        ".cloudflare.net",
+        ".cdn.cloudflare.net"
+      ],
+      "ptr_patterns": [
+        "cloudflare"
+      ],
+      "asns": [
+        13335
+      ],
+      "as_name_patterns": [
+        "CLOUDFLARE"
+      ],
+      "header_names": [
+        "cf-cache-status",
+        "cf-mitigated",
+        "cf-ray"
+      ],
+      "header_prefixes": [],
+      "header_values": {
+        "server": [
+          "cloudflare"
+        ]
+      }
+    },
+    "cloudfront": {
+      "display": "Amazon CloudFront",
+      "aliases": [
+        "cloudfront",
+        "amazon-cloudfront",
+        "amazon_cloudfront",
+        "aws-cloudfront"
+      ],
+      "cname_patterns": [
+        ".cloudfront.net"
+      ],
+      "ptr_patterns": [
+        "cloudfront.net"
+      ],
+      "asns": [],
+      "as_name_patterns": [],
+      "header_names": [
+        "x-amz-cf-id",
+        "x-amz-cf-pop"
+      ],
+      "header_prefixes": [],
+      "header_values": {
+        "server": [
+          "cloudfront"
+        ],
+        "via": [
+          "cloudfront.net",
+          "(cloudfront)"
+        ],
+        "x-cache": [
+          "from cloudfront"
+        ]
+      }
+    },
+    "fastly": {
+      "display": "Fastly",
+      "aliases": [
+        "fastly"
+      ],
+      "cname_patterns": [
+        ".fastly.net",
+        ".fastlylb.net",
+        ".map.fastly.net",
+        ".sni.global.fastly.net",
+        ".shared.global.fastly.net",
+        ".global.ssl.fastly.net",
+        ".edgecompute.app"
+      ],
+      "ptr_patterns": [
+        "fastly"
+      ],
+      "asns": [
+        54113
+      ],
+      "as_name_patterns": [
+        "FASTLY"
+      ],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "header_regex": {
+        "x-served-by": [
+          "cache-(?=[a-z0-9-]{0,95}[0-9])[a-z0-9-]{1,96}-[a-z]{3}(?:\\s*,\\s*cache-(?=[a-z0-9-]{0,95}[0-9])[a-z0-9-]{1,96}-[a-z]{3})*"
+        ],
+        "x-timer": [
+          "S\\d+(?:\\.\\d+)?,\\s*VS\\d+,\\s*VE\\d+"
+        ]
+      },
+      "references": [
+        "https://www.fastly.com/documentation/reference/http/http-headers/X-Served-By/",
+        "https://www.fastly.com/documentation/reference/http/http-headers/X-Timer/"
+      ]
+    },
+    "sucuri": {
+      "display": "Sucuri CDN / WAF",
+      "aliases": [
+        "sucuri",
+        "sucuri-cdn"
+      ],
+      "cname_patterns": [
+        ".sucuri.net"
+      ],
+      "ptr_patterns": [
+        "sucuri"
+      ],
+      "asns": [],
+      "as_name_patterns": [
+        "SUCURI"
+      ],
+      "header_names": [
+        "x-sucuri-cache",
+        "x-sucuri-id"
+      ],
+      "header_prefixes": [],
+      "header_values": {
+        "server": [
+          "sucuri"
+        ]
+      }
+    },
+    "meta": {
+      "display": "Meta",
+      "aliases": [
+        "meta",
+        "facebook"
+      ],
+      "cname_patterns": [
+        ".c10r.facebook.com"
+      ],
+      "ptr_patterns": [],
+      "asns": [
+        32934
+      ],
+      "as_name_patterns": [],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "references": [
+        "https://www.peeringdb.com/asn/32934",
+        "https://internetdata.io/m.facebook.com"
+      ],
+      "note": "Operator-level network identification, not proof of a specific Meta service or CDN product. DNS signature is an observed infrastructure suffix."
+    },
+    "yahoo": {
+      "display": "Yahoo",
+      "aliases": [
+        "yahoo"
+      ],
+      "cname_patterns": [
+        ".yahoodns.net"
+      ],
+      "ptr_patterns": [],
+      "asns": [
+        10310,
+        14779
+      ],
+      "as_name_patterns": [],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "references": [
+        "https://www.peeringdb.com/asn/10310",
+        "https://bgp.he.net/AS14779",
+        "https://www.netify.ai/resources/domains/yahoodns.net"
+      ],
+      "note": "Operator-level network identification; ATS is generic software and does not vote."
+    },
+    "google": {
+      "display": "Google",
+      "aliases": [
+        "google"
+      ],
+      "cname_patterns": [
+        ".ghs.googlehosted.com"
+      ],
+      "ptr_patterns": [],
+      "asns": [
+        15169
+      ],
+      "as_name_patterns": [],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "references": [
+        "https://www.peeringdb.com/net/433",
+        "https://knowledge.workspace.google.com/admin/support/troubleshooting/cname-record-values",
+        "https://urlscan.io/result/0308cbfd-6b6b-4f0c-85b6-0941fa6fb5f7/"
+      ],
+      "note": "Operator-level network identification, not Cloud CDN or GStatic product attribution. Exact gws Server value is an observed heuristic.",
+      "header_regex": {
+        "server": [
+          "gws"
+        ]
+      }
+    },
+    "microsoft": {
+      "display": "Microsoft",
+      "aliases": [
+        "microsoft"
+      ],
+      "cname_patterns": [
+        ".azurefd.net"
+      ],
+      "ptr_patterns": [],
+      "asns": [
+        8075
+      ],
+      "as_name_patterns": [],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "references": [
+        "https://learn.microsoft.com/en-us/azure/internet-peering/overview-peering-service",
+        "https://learn.microsoft.com/en-us/azure/frontdoor/front-door-custom-domain"
+      ],
+      "note": "Operator-level network identification; not proof of a particular Azure delivery product."
+    },
+    "apple": {
+      "display": "Apple",
+      "aliases": [
+        "apple"
+      ],
+      "cname_patterns": [
+        ".aaplimg.com"
+      ],
+      "ptr_patterns": [],
+      "asns": [
+        714
+      ],
+      "as_name_patterns": [],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "references": [
+        "https://www.peeringdb.com/net?asn=714",
+        "https://who.is/dns/apple.com",
+        "https://bgp.he.net/dns/usnyc3-ntp-001.aaplimg.com"
+      ],
+      "note": "Operator-level network identification; not proof of Apple Edge Cache or a specific product. DNS suffix is an observed infrastructure association."
+    }
+  },
+  "services": {
+    "godaddy_cdn": {
+      "display": "GoDaddy CDN",
+      "aliases": [
+        "godaddy",
+        "godaddy-cdn",
+        "godaddy_cdn",
+        "secureservercdn"
+      ],
+      "host_patterns": [
+        "secureservercdn.net"
+      ],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "note": "GoDaddy has used multiple CDN/WAF implementations. secureservercdn.net is a direct GoDaddy CDN signal; a custom-domain Website Security deployment may expose only the underlying Sucuri or Cloudflare delivery network."
+    },
+    "google_gstatic": {
+      "display": "Google Static Content (GStatic)",
+      "aliases": [
+        "gstatic",
+        "google-gstatic",
+        "google_gstatic",
+        "google-static"
+      ],
+      "host_patterns": [
+        "gstatic.com"
+      ],
+      "header_names": [],
+      "header_prefixes": [],
+      "header_values": {},
+      "note": "gstatic.com is a Google static-content service; Google ASN ownership alone is not treated as proof of GStatic."
+    },
+    "jsdelivr": {
+      "display": "jsDelivr",
+      "aliases": [
+        "jsdelivr",
+        "js-delivr"
+      ],
+      "host_patterns": [
+        "jsdelivr.net",
+        "jsdelivr.com",
+        "esm.run"
+      ],
+      "header_names": [
+        "x-jsd-version",
+        "x-jsd-version-type"
+      ],
+      "header_prefixes": [],
+      "header_values": {},
+      "note": "jsDelivr is multi-CDN; report its service identity separately from the current underlying delivery network."
+    }
+  }
+}

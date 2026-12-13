@@ -1,0 +1,582 @@
+"""Render diagnostic reports without generating network traffic."""
+
+import re
+from urllib.parse import urlsplit
+
+USEFUL_HEADERS = {
+    "server", "via", "age", "alt-svc", "content-type",
+    "content-length", "cache-control", "x-cache",
+    "x-cache-hits", "date",
+}
+
+SENSITIVE_HEADERS = {
+    "cookie", "set-cookie", "authorization",
+    "proxy-authorization", "authentication-info",
+    "proxy-authentication-info",
+}
+
+PROTOCOL_NAMES = {
+    "h1.0": "HTTP/1.0",
+    "h1": "HTTP/1.1",
+    "h2": "HTTP/2",
+    "h3": "HTTP/3",
+}
+
+
+def protected_header(name):
+    """Known sensitive names; arbitrary header values may still contain secrets."""
+    name = name.lower()
+    return (name in SENSITIVE_HEADERS
+            or name in {"location", "content-location", "link", "refresh",
+                        "www-authenticate", "proxy-authenticate"}
+            or any(word in name for word in
+                   ("cookie", "auth", "token", "secret", "password", "credential",
+                    "session", "api-key", "api_key", "apikey")))
+
+
+def filter_headers(headers, registry):
+    # retain operational headers and registered provider signatures
+    names = set(USEFUL_HEADERS)
+    prefixes = set()
+
+    for kind in ("networks", "services"):
+        for profile in registry[kind].values():
+            names.update(profile.get("header_names", []))
+            names.update(profile.get("header_values", {}))
+            names.update(profile.get("header_regex", {}))
+            prefixes.update(profile.get("header_prefixes", []))
+
+    return {
+        name: values
+        for name, values in headers.items()
+        if not protected_header(name)
+        and (
+            name in names
+            or any(name.startswith(prefix) for prefix in prefixes)
+        )
+    }
+
+
+def header_inventory(raw, retained, include_values=False, observed=False,
+                     include_sensitive=False):
+    """Expose captured header names without widening the attribution input."""
+    # Header values are arbitrary remote data; this is not a secret detector.
+    protected = {name for name in raw if protected_header(name)}
+    extra = {name: value for name, value in raw.items()
+             if (include_values or include_sensitive) and observed and name not in retained
+             and (include_sensitive or name not in protected)}
+    return {
+        "capture_state": "observed" if observed else "partial" if raw else "unavailable",
+        "observed_names": sorted(raw),
+        "sensitive_value_names": sorted(protected),
+        "protected_value_names": sorted(protected - retained.keys() - extra.keys()),
+        "omitted_value_names": sorted(raw.keys() - retained.keys() - extra.keys()),
+        "additional_values": extra,
+    }
+
+
+def safe(value):
+    # never print terminal control characters from remote evidence
+    value = str(value)
+    if value.isprintable():
+        return value
+    return "".join(
+        char if char.isprintable() else f"\\u{ord(char):04x}"
+        for char in value
+    )
+
+
+def short(value, limit=120):
+    # keep concise output readable
+    value = safe(value)
+    return value if len(value) <= limit else value[:limit - 3] + "..."
+
+
+def split_quoted(value, delimiter):
+    # split only outside quoted strings
+    parts = []
+    start = 0
+    quoted = escaped = False
+    for i, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == delimiter and not quoted:
+            parts.append(value[start:i])
+            start = i + 1
+    if quoted or escaped:
+        return []
+    parts.append(value[start:])
+    return parts
+
+
+def advertises_h3(headers):
+    # an active advertisement is not proof of negotiation
+    for value in headers.get("alt-svc", []):
+        for alternative in split_quoted(value, ","):
+            parts = split_quoted(alternative, ";")
+            match = re.fullmatch(
+                r'\s*h3\s*=\s*"([^"\\]+)"\s*', parts[0], re.IGNORECASE
+            ) if parts else None
+            if not match:
+                continue
+            authority = match.group(1)
+            if not re.fullmatch(
+                r"(?:[a-zA-Z0-9.-]*|\[[0-9a-fA-F:.]+\]):[0-9]+", authority
+            ):
+                continue
+            try:
+                port = urlsplit("//" + authority).port
+            except ValueError:
+                continue
+            if not port:
+                continue
+            ages = []
+            for parameter in parts[1:]:
+                key, sep, age = parameter.partition("=")
+                if key.strip().lower() == "ma":
+                    ages.append(age.strip().strip('"') if sep else "")
+            if not ages or (len(ages) == 1 and ages[0].isascii()
+                            and ages[0].isdigit() and ages[0].strip("0")):
+                return True
+    return False
+
+
+def milliseconds(value):
+    return f"{value * 1000:.1f} ms" if value is not None else "n/a"
+
+
+def origin_leads(path):
+    return [f"AS{item['asn']}" + (" " + short(item["as_name"])
+                                 if item.get("as_name") else "")
+            for item in path.get("origin_candidates", [])]
+
+
+FAMILY_LABELS = (("dns", "DNS"), ("asn", "ASN"), ("headers", "HTTP headers"))
+
+RULE_EXPLANATIONS = {
+    "corroborated": "VERIFIED: at least two families match one provider.",
+    "single_family": "LIKELY: one family matches; one more matching family is needed for VERIFIED, with no unresolved conflict.",
+    "secondary_headers": "VERIFIED: one corroborated DNS/ASN provider; competing header-only matches are secondary.",
+    "ordered_dns": "VERIFIED: unique terminal DNS provider and all observed origin ASNs agree; earlier DNS-only or header-only matches are secondary.",
+    "unresolved_conflict": "CONFLICT: competing provider matches cannot be resolved by the secondary-signal rules.",
+    "no_match": "UNKNOWN: no registered provider matches any voting family.",
+    "not_observed": "NOT_OBSERVED: no usable HTTP response.",
+}
+
+AGGREGATE_EXPLANATIONS = {
+    "VERIFIED": "All observed initial paths are VERIFIED for the same provider.",
+    "LIKELY": "Observed initial paths identify the same provider; at least one is only LIKELY.",
+    "UNKNOWN": "No observed initial path identifies a registered provider.",
+    "CONFLICT": "At least one observed initial path has unresolved competing evidence.",
+    "MULTIPLE": "Different providers are identified on observed initial paths, without a path-level conflict.",
+    "PARTIAL": "Some observed initial paths identify a provider; others are UNKNOWN.",
+    "NOT_OBSERVED": "No usable initial HTTP response was observed.",
+}
+
+
+def evidence_matrix(path):
+    """Project actual votes into the documented matrix, without reclassification."""
+    observed = path["state"] != "NOT_OBSERVED"
+    available = {"dns": observed and path.get("dns_linked", False),
+                 "asn": observed and bool(path.get("origin_candidates")),
+                 "headers": observed}
+    rows = []
+    if observed:
+        candidates = [(key, item, "candidate") for key, item in path["candidates"].items()]
+        candidates += [(key, item, "secondary") for key, item in
+                       path.get("secondary_candidates", {}).items()]
+        if not candidates:
+            candidates = [(None, {"display": "No registered provider", "families": [],
+                                  "votes": 0}, "unclassified")]
+        for key, item, role in candidates:
+            rows.append({
+                "provider": key, "display": item["display"], "role": role,
+                "cells": {family: "MATCH" if family in item["families"] else
+                          "NO_MATCH" if available[family] else "UNAVAILABLE"
+                          for family, _ in FAMILY_LABELS},
+                "matching_families": item["votes"],
+            })
+    return {"available": available, "rows": rows, "total_families": len(FAMILY_LABELS)}
+
+
+def attribution_explanation(path):
+    """Render the same evidence matrix exposed in JSON."""
+    matrix = path.get("evidence_matrix") or evidence_matrix(path)
+    lines = []
+    for row in matrix["rows"]:
+        cells = [f"{label}=" + row["cells"][family].replace("_", " ")
+                 for family, label in FAMILY_LABELS]
+        name = safe(row["display"]) + (" (secondary)" if row["role"] == "secondary" else "")
+        lines.append(f"{name}: " + " | ".join(cells)
+                     + f" | {row['matching_families']}/{matrix['total_families']}")
+    lines.append(RULE_EXPLANATIONS[path["decision_rule"]])
+    return lines
+
+
+def render(report, verbose=False):
+    attribution = report["attribution"]
+
+    lines = [
+        f"WHOSERVES {report['version']}",
+        "Forgotten Kings Consulting",
+        "",
+        f"Target:       {safe(report['target'])}",
+        f"Timestamp:    {report['timestamp_utc']}",
+        f"Attribution:  {attribution['state']}",
+    ]
+
+    displays = {}
+
+    for path in attribution["paths"].values():
+        for key, candidate in path["candidates"].items():
+            displays[key] = candidate["display"]
+
+    providers = attribution["providers"]
+
+    if providers:
+        names = ", ".join(displays.get(key, key) for key in providers)
+    else:
+        names = "Unclassified" if attribution["state"] == "UNKNOWN" else "Unknown"
+
+    lines.append(f"Network:      {safe(names)}")
+    lines.append(
+        f"Paths:        {attribution['observed_paths']}"
+        f"/{len(report['http'])} observed"
+    )
+    # Show leads near the conclusion, but never use them as provider votes.
+    unknown = [path for path in attribution["paths"].values()
+               if path["state"] == "UNKNOWN"]
+    leads = sorted({lead for path in unknown for lead in origin_leads(path)})
+    if leads:
+        label = ("Likely origin operator (unclassified paths; origin ASN only):"
+                 if len(leads) == 1 and any(
+                     item.get("as_name") for path in unknown
+                     for item in path.get("origin_candidates", [])
+                 ) else "Possible operator(s) (unclassified paths; origin ASN only):")
+        lines.append(label)
+        lines.extend("  " + lead for lead in leads)
+        lines.append("  Routing hints, not verified delivery-network attribution.")
+    lines.append("Reason:       " + AGGREGATE_EXPLANATIONS[attribution["state"]])
+    lines.extend(["", "HTTP PROTOCOLS"])
+
+    for protocol, result in report["http"].items():
+        name = PROTOCOL_NAMES[protocol]
+        metrics = result["metrics"]
+        outcome = result["outcome"]
+
+        if outcome == "skipped":
+            lines.append(f"[SKIP] {name:9} {safe(result['error'])}")
+            continue
+
+        if outcome not in ("response", "body_limited"):
+            lines.append(
+                f"[ERROR] {name:9} {safe(result['error'] or outcome)}"
+            )
+            continue
+
+        status = result["http_status"]
+        ip = metrics.get("remote_ip") or "n/a"
+        ttfb = milliseconds(metrics.get("time_starttransfer"))
+
+        label = "OK" if result["protocol_matched"] else "FALLBACK"
+
+        path = attribution["paths"][protocol]
+        negotiated = result["negotiated_protocol"]
+        negotiated = PROTOCOL_NAMES.get(negotiated, negotiated)
+
+        lines.append(
+            f"[{label}] {name:9} "
+            f"HTTP={status} IP={safe(ip)} TTFB={ttfb}"
+        )
+
+        if not result["protocol_matched"]:
+            lines.append(
+                f"       Negotiated: {safe(negotiated)}"
+            )
+
+        provider = path.get("provider")
+        display = displays.get(provider, provider or (
+            "Unclassified" if path["state"] == "UNKNOWN" else "Unknown"
+        ))
+        lines.append(f"       {safe(display)} | {path['state']}")
+        lines.extend("       " + line for line in attribution_explanation(path))
+
+        if path["state"] == "UNKNOWN":
+            for lead in origin_leads(path):
+                lines.append("       Origin hint: " + lead)
+
+        cache = []
+
+        for header in ("x-cache", "cf-cache-status", "x-sucuri-cache"):
+            for value in result["headers"].get(header, []):
+                cache.append(f"{header}={short(value)}")
+
+        if cache:
+            lines.append("       Cache: " + "; ".join(cache))
+
+        if result["body_limited"] and not verbose:
+            lines.append("       Response body intentionally limited")
+
+        signals = result["signals"]
+        if signals["redirect_status"] is not None:
+            lines.append("       Redirection response")
+
+        if signals["access_or_rate_limit_status"] is not None:
+            lines.append("       Access restriction or rate limit indicated")
+
+        if signals["challenge_indicated"]:
+            lines.append("       Challenge header detected")
+
+        if verbose:
+            lines.extend([
+                "       Negotiated: " + str(result["negotiated_protocol"]),
+                "       Timing milestones (from request start):",
+                *(f"       {label:12}" + milliseconds(metrics.get(key))
+                  for label, key in (
+                      ("DNS done:", "time_namelookup"),
+                      ("Connected:", "time_connect"),
+                      ("TLS done:", "time_appconnect"),
+                      ("Ready:", "time_pretransfer"),
+                      ("First byte:", "time_starttransfer"),
+                      ("Elapsed:", "time_total"),
+                  )),
+                "       Body bytes: " + str(metrics.get("size_download")),
+                "       Outcome:    " + outcome,
+                "       curl exit:  " + str(result["curl_exit_code"]),
+            ])
+
+    advertised = [
+        protocol.upper()
+        for protocol, result in report["http"].items()
+        if result["signals"]["http3_advertised"] is True
+    ]
+
+    if advertised:
+        lines.append(
+            "HTTP/3 advertised via Alt-Svc: "
+            + ", ".join(advertised)
+        )
+
+    redirects = report.get("redirects", {})
+
+    for protocol, redirect in redirects.items():
+        if redirect["state"] in ("not_redirect", "not_observed"):
+            continue
+
+        lines.append(
+            f"Redirect ({protocol.upper()}): {redirect['state']}"
+        )
+
+        if redirect["destination"]:
+            lines.append(
+                "  Destination: " + short(redirect["destination"])
+            )
+
+        if redirect["reason"]:
+            lines.append(
+                "  Reason: " + safe(redirect["reason"])
+            )
+
+        for index, hop in enumerate(redirect["hops"], 1):
+            path = hop["attribution"]
+            lines.append(
+                f"  Hop {index}: {short(hop['url'])} "
+                f"HTTP={hop['http']['http_status']} "
+                f"{safe(path['provider'] or 'unknown')} "
+                f"{path['state']}"
+            )
+
+            lines.extend("    " + line for line in attribution_explanation(path))
+            if path["state"] == "UNKNOWN":
+                for lead in origin_leads(path):
+                    lines.append("    Origin hint (not attribution): " + lead)
+
+    lines.extend(["", "DELIVERY NETWORK EVIDENCE"])
+
+    # avoid repeating identical evidence in the concise report
+    seen = set()
+
+    for protocol, path in attribution["paths"].items():
+        if verbose:
+            lines.append(
+                f"{protocol.upper()} {safe(path['remote_ip'])}: "
+                f"{path['state']}"
+            )
+
+        for key, candidate in path["candidates"].items():
+            if verbose:
+                lines.append(
+                    f"  {safe(candidate['display'])}: "
+                    f"{candidate['votes']}/3 matching families"
+                )
+
+            for item in candidate["evidence"]:
+                family = item["family"]
+                field = item.get("field") or family
+
+                unique = (key, family, field)
+
+                if not verbose and unique in seen:
+                    continue
+
+                seen.add(unique)
+
+                line = (
+                    f"  {safe(candidate['display'])} | "
+                    f"{safe(field)}: "
+                    f"{safe(item['observed']) if verbose else short(item['observed'])}"
+                )
+
+                if verbose:
+                    line += f" [match: {safe(item['signature'])}]"
+
+                lines.append(line)
+
+        if verbose:
+            for key, hints in path["hints"].items():
+                for hint in hints:
+                    lines.append(
+                        f"  Hint ({safe(key)}): "
+                        f"{safe(hint['observed'])}"
+                    )
+
+    secondary_seen = set()
+
+    for protocol, path in attribution["paths"].items():
+        for key, candidate in path.get(
+            "secondary_candidates", {}
+        ).items():
+            for item in candidate["evidence"]:
+                field = item.get("field") or item["family"]
+                unique = (key, field, item["observed"])
+
+                if not verbose and unique in secondary_seen:
+                    continue
+
+                secondary_seen.add(unique)
+
+                lines.append(
+                    f"  Secondary ({protocol.upper()}) | "
+                    f"{safe(candidate['display'])} | "
+                    f"{safe(field)}: "
+                    f"{short(item['observed'])}"
+                )
+
+    if secondary_seen:
+        lines.append(
+            "  Secondary signals do not establish additional delivery hops."
+        )
+
+    if not seen:
+        lines.append("  No matching voting evidence")
+
+    services = set()
+
+    for path in attribution["paths"].values():
+        for service in path["services"]:
+            services.add((
+                service["display"], service["state"]
+            ))
+
+    if services:
+        lines.extend(["", "SERVICE LAYER"])
+
+        for display, state in sorted(services):
+            lines.append(f"  {safe(display)}: {state}")
+
+    lines.extend(["", "NETWORK"])
+
+    for ip, record in report["network"]["addresses"].items():
+        lines.append(f"  {safe(ip)}")
+
+        for origin in record["origins"]:
+            for asn in origin["asns"]:
+                desc = report["network"]["descriptions"].get(
+                    asn, {}
+                ).get("description") or {}
+
+                lines.append(
+                    f"    AS{asn} {safe(desc.get('as_name') or '')}"
+                )
+                lines.append(f"    Prefix: {safe(origin['prefix'])}")
+
+        if verbose:
+            origin_lookup = record.get("origin_lookup")
+            if origin_lookup is not None:
+                lines.append(f"    Origin lookup: {safe(origin_lookup['status'])}; "
+                             f"parse errors: {record.get('parse_errors', 0)}")
+                if origin_lookup.get("error"):
+                    lines.append(f"    Origin lookup error: {safe(origin_lookup['error'])}")
+                if not record["origins"]:
+                    lines.append("    No usable origin records")
+            elif "origin_lookup" in record:
+                lines.append("    Origin lookup not performed")
+            lines.append(f"    PTR status: {record['ptr']['status']}")
+            for answer in record["ptr"]["answers"]:
+                if answer["type"] == "PTR":
+                    lines.append(f"    PTR: {safe(answer['value'])}")
+
+    if not verbose and report["dns"]:
+        lines.extend(["", "DNS ADDRESSES"])
+
+        for kind in ("A", "AAAA"):
+            mapping = report["dns"].get(kind, {})
+            addresses = mapping.get("addresses", [])
+
+            if addresses:
+                lines.append(
+                    f"  {kind}: " + short(", ".join(addresses))
+                )
+            else:
+                lines.append(
+                    f"  {kind}: {safe(mapping.get('status', 'unknown'))}"
+                    " (no addresses)"
+                )
+
+    if verbose:
+        lines.extend(["", "DNS"])
+
+        for kind, result in report["dns"].items():
+            lines.append(f"  {kind}: {result['status']}")
+
+            for record in result["answers"]:
+                lines.append(
+                    f"    {safe(record['name'])} "
+                    f"{record['ttl']} "
+                    f"{record['type']} "
+                    f"{safe(record['value'])}"
+                )
+
+        lines.extend(["", "HTTP HEADERS"])
+
+        for protocol, result in report["http"].items():
+            lines.append(f"  {protocol.upper()}")
+
+            for name, values in sorted(result["headers"].items()):
+                for value in values:
+                    lines.append(f"    {safe(name)}: {safe(value)}")
+            omitted = result.get("header_inventory", {}).get("omitted_value_names", [])
+            if omitted:
+                lines.append("    Header values omitted: " + safe(", ".join(omitted)))
+
+    lines.extend([
+        "",
+        f"Response body bytes: {report['total_body_bytes']}",
+        f"Investigation elapsed: {report['runtime']['elapsed_seconds']:.3f} s",
+        "Attribution applies to the observed paths at this vantage point.",
+    ])
+
+    if report["runtime"]["deadline_reached"]:
+        lines.append("[WARN] Investigation deadline reached; results may be partial")
+
+    for message in report["qualification"]["failed"]:
+        lines.append(f"[FAIL] {safe(message)}")
+
+    for message in report["qualification"]["unresolved"]:
+        lines.append(f"[REVIEW] {safe(message)}")
+
+    return "\n".join(lines)

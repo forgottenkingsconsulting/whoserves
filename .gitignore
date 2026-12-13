@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+baseline/
+*.original.py
+observations.jsonl
+measurement.json
+targets.txt
+.env
+WhoServes-engineering-runbook*.md
+
+# Private engineering artifacts
+WhoServes-GitHub-handoff*.md
+*.patch
+*.diff
+*.tar.gz
+*.zip
+*.whl
+.env.*

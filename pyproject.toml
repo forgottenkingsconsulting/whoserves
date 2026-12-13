@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whoserves"
+dynamic = ["version"]
+description = "Internet endpoint diagnostics and delivery-network attribution"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+authors = [{name = "Forgotten Kings Consulting, LLC"}]
+
+[project.scripts]
+whoserves = "whoserves.cli:main"
+
+[tool.setuptools]
+packages = ["whoserves"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+whoserves = ["providers.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "whoserves.__version__"}
