@@ -67,11 +67,13 @@ class TestFailedContext(unittest.TestCase):
                 self.assertIn(value, text)
         self.assertIn("TLS verify result: 20", render(report, verbose=True))
 
-    def test_no_peer_no_dns_fallback_and_no_asn(self):
+    def test_no_peer_dns_context_and_no_asn(self):
         report, call = self.collect([failed("h1", ""), failed("h2", "invalid")], no_asn=True)
-        self.assertEqual(call.args, ([], None))
+        self.assertEqual(call.args, ([OTHER, IP], None))
         self.assertFalse(call.kwargs["lookup_asn"])
         self.assertEqual(report["network"]["address_context"], {})
+        self.assertEqual(report["network"]["dns_address_context"],
+                         {IP: ["example.com"], OTHER: ["example.com"]})
         self.assertIn("No connected IP available", render(report))
         _, call = self.collect([failed("h1"), failed("h2")], no_asn=True)
         self.assertEqual(call.args, ([IP], None))
@@ -91,7 +93,7 @@ class TestFailedContext(unittest.TestCase):
     def test_failed_redirect_context_is_separate(self):
         report, call = self.collect([
             success("h1", status=302, headers={"location": ["https://other.example/"]}),
-            failed("h1", OTHER), success("h2")], follow=True)
+            success("h2"), failed("h1", OTHER)], follow=True)
         self.assertEqual(call.args, ([IP, OTHER], None))
         hop = report["redirects"]["h1"]["hops"][0]
         self.assertEqual(hop["attribution"]["state"], "NOT_OBSERVED")

@@ -13,7 +13,9 @@ _budget = ContextVar("investigation_deadline", default=None)
 
 @contextmanager
 def investigation_budget(seconds):
-    token = _budget.set(time.monotonic() + seconds)
+    deadline = time.monotonic() + seconds
+    parent = _budget.get()
+    token = _budget.set(min(deadline, parent) if parent is not None else deadline)
 
     try:
         yield

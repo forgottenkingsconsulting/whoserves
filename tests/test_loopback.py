@@ -16,6 +16,7 @@ from whoserves.attribution import load_registry
 from whoserves.cli import curl_capabilities, evaluate, investigate
 from whoserves.http import measure_http
 from whoserves.process import investigation_budget
+from whoserves.report import render
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,11 +28,22 @@ class Handler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
-        except ConnectionResetError:
+        except (ConnectionResetError, BrokenPipeError):
             # curl can close a rejected TLS connection abruptly
             pass
 
     def do_GET(self):
+        if self.path == "/partial":
+            self.send_response(200)
+            self.send_header("Content-Length", "16")
+            self.send_header("X-Cache", "HIT")
+            self.end_headers()
+            self.wfile.write(b"test")
+            self.wfile.flush()
+            # Deliberately leave the response unfinished past curl's timeout.
+            threading.Event().wait(2)
+            self.close_connection = True
+            return
         if self.path == "/loop":
             location = "/loop"
         elif self.path == "/cross":
@@ -99,6 +111,44 @@ class TestLoopback(unittest.TestCase):
 
     def test_redirect_limit(self):
         self.check_redirect("/limit", "limit", 5)
+
+    def test_partial_transfer_diagnostics(self):
+        args = SimpleNamespace(
+            resolver=None, family=4, protocols=["h1"], no_asn=True,
+            connect_timeout=1, max_time=1, deadline=5,
+            follow_redirects=False, allow_cross_origin=False,
+            require_protocol=[], require_h3=False, require_status=[],
+            expected_provider=None,
+        )
+        with server() as url, investigation_budget(args.deadline):
+            report = investigate(args, "127.0.0.1", url + "/partial", self.engine, self.registry)
+        report["qualification"] = evaluate(report, args, None)
+        result = report["http"]["h1"]
+        self.assertEqual(result["curl_exit_code"], 28)
+        self.assertEqual(result["http_status"], 200)
+        self.assertEqual(result["metrics"]["size_download"], 4)
+        self.assertEqual(report["attribution"]["state"], "NOT_OBSERVED")
+        self.assertEqual(report["qualification"]["exit_code"], 20)
+        for verbose in (False, True):
+            text = render(report, verbose=verbose)
+            for value in ("Partial HTTP evidence: status 200", "TTFB:",
+                          "Body bytes received: 4", "content-length: 16",
+                          "x-cache: HIT", "not attribution evidence", "curl exit:  28"):
+                self.assertIn(value, text)
+
+    def test_short_deadline_retains_curl_writeout(self):
+        # Curl's own reduced timeout should fire before the process guard.
+        # The server returns partial data immediately, then stalls for 2 s.
+        with server() as url, investigation_budget(1.5):
+            result = measure_http(self.engine["path"], url + "/partial", "h1",
+                                  connect_timeout=2, max_time=5)
+        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(result["curl_exit_code"], 28)
+        self.assertEqual(result["http_status"], 200)
+        self.assertEqual(result["metrics"]["size_download"], "4")
+        self.assertTrue(result["budget_limited"])
+        self.assertGreater(result["effective_max_time_seconds"], 0)
+        self.assertLess(result["effective_max_time_seconds"], 1.5)
 
     def test_ipv6_loopback(self):
         class IPv6Server(ThreadingHTTPServer):

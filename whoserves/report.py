@@ -217,6 +217,82 @@ def attribution_explanation(path):
     return lines
 
 
+def lookup_details(result):
+    """Explain unavailable or recovered evidence using existing bounded fields."""
+    details = []
+    if result.get("error"):
+        details.append(safe(result["error"]))
+    issue = result.get("issue")
+    if issue and issue != result.get("status"):
+        details.append(safe(issue))
+    if result.get("retry_recovered"):
+        details.append("retry recovered")
+    elif result.get("attempt_count", 0) > 1:
+        details.append(f"{result['attempt_count']} attempts")
+    if result.get("attempt_skipped_reason"):
+        details.append(safe(result["attempt_skipped_reason"]))
+    return "; ".join(dict.fromkeys(details))
+
+
+def dns_lines(dns, verbose=False):
+    lines = []
+    for kind, result in dns.items():
+        status = safe(result.get("status", "unknown"))
+        addresses = result.get("addresses", [])
+        if verbose:
+            lines.append(f"{kind}: {status}")
+            for record in result.get("answers", []):
+                lines.append(f"  {safe(record['name'])} {record['ttl']} "
+                             f"{safe(record['type'])} {safe(record['value'])}")
+        else:
+            lines.append(f"{kind}: " + (short(", ".join(addresses)) if addresses
+                                        else f"{status} (no addresses)"))
+        chain = result.get("chain", [])
+        if len(chain) > 1 and not verbose:
+            lines.append(f"  CNAME chain: {safe(' -> '.join(chain))} (DNS only)")
+        details = lookup_details(result)
+        if details:
+            lines.append("  " + details)
+    return lines
+
+
+def failure_details(result, verbose=False):
+    """Retain diagnostic measurements without declaring a usable response."""
+    metrics = result["metrics"]
+    lines = []
+    status = result.get("http_status")
+    if result.get("capture_issues"):
+        lines.append("Capture defects (valid fields retained; not attribution evidence): "
+                     + safe(", ".join(result["capture_issues"])))
+    if result.get("budget_limited"):
+        lines.append(f"Request timeout reduced by measurement budget: {result['effective_max_time_seconds']} s")
+    if status:
+        lines.append(f"Partial HTTP evidence: status {status} (not a usable response; not attribution evidence)")
+    if result.get("negotiated_protocol"):
+        protocol = result["negotiated_protocol"]
+        lines.append("Negotiated: " + safe(PROTOCOL_NAMES.get(protocol, protocol)))
+    for label, key in (("DNS done", "time_namelookup"),
+                       ("Connected", "time_connect"), ("TLS done", "time_appconnect"),
+                       ("Ready", "time_pretransfer"), ("TTFB", "time_starttransfer"),
+                       ("Elapsed", "time_total")):
+        value = metrics.get(key)
+        # Curl reports zero for milestones it has not reached.
+        if value is not None and value > 0 and (verbose or key in ("time_connect", "time_starttransfer", "time_total")):
+            lines.append(f"{label}: {milliseconds(value)}")
+    if metrics.get("size_download") is not None and (status or metrics["size_download"]):
+        lines.append(f"Body bytes received: {metrics['size_download']}")
+    if status or result.get("headers"):
+        for header in ("content-length", "x-cache", "cf-cache-status", "x-sucuri-cache"):
+            for value in result.get("headers", {}).get(header, []):
+                lines.append(f"  {header}: {short(value)} (reported header)")
+    if result.get("curl_exit_code") is not None:
+        lines.append(f"curl exit:  {result['curl_exit_code']}")
+    verify = metrics.get("ssl_verify_result")
+    if verify not in (None, 0, "0", ""):
+        lines.append(f"TLS verify result: {safe(verify)}")
+    return lines
+
+
 def render(report, verbose=False):
     attribution = report["attribution"]
 
@@ -278,11 +354,7 @@ def render(report, verbose=False):
             lines.append(
                 f"[ERROR] {name:9} {safe(result['error'] or outcome)}{suffix}"
             )
-            if verbose:
-                lines.append(f"       curl exit:  {result['curl_exit_code']}")
-                verify = metrics.get("ssl_verify_result")
-                if verify not in (None, 0, "0", ""):
-                    lines.append(f"       TLS verify result: {safe(verify)}")
+            lines.extend("       " + detail for detail in failure_details(result, verbose))
             continue
 
         status = result["http_status"]
@@ -299,6 +371,9 @@ def render(report, verbose=False):
             f"[{label}] {name:9} "
             f"HTTP={status} IP={safe(ip)} TTFB={ttfb}"
         )
+
+        if result.get("budget_limited") and verbose:
+            lines.append(f"       Request timeout reduced by measurement budget: {result['effective_max_time_seconds']} s")
 
         if not result["protocol_matched"]:
             lines.append(
@@ -403,6 +478,10 @@ def render(report, verbose=False):
                     lines.append(f"    IP={safe(peer)} (diagnostic context only)")
                 if hop["http"].get("error"):
                     lines.append("    Error: " + safe(hop["http"]["error"]))
+                lines.extend("    " + detail for detail in failure_details(hop["http"], verbose))
+            if hop.get("dns"):
+                lines.append("    Hop DNS:")
+                lines.extend("      " + detail for detail in dns_lines(hop["dns"], verbose))
             lines.extend("    " + line for line in attribution_explanation(path))
             if path["state"] == "UNKNOWN":
                 for lead in origin_leads(path):
@@ -504,10 +583,20 @@ def render(report, verbose=False):
     lines.extend(["", "NETWORK"])
 
     contexts = report["network"].get("address_context", {})
+    dns_contexts = report["network"].get("dns_address_context", {})
+
+    def dns_context_line(ip):
+        return ("DNS-resolved context only for " + safe(", ".join(dns_contexts[ip]))
+                + "; no connected IP available for those targets; not attribution evidence.")
+
+    if dns_contexts and not contexts:
+        lines.append("  No connected IP available; showing DNS-resolved diagnostic context.")
     for ip, record in report["network"]["addresses"].items():
         context = contexts.get(ip, {})
         failed_only = context.get("failed_response") and not context.get("usable_response")
         lines.append(f"  {safe(ip)}")
+        if ip in dns_contexts:
+            lines.append("    " + dns_context_line(ip))
         if failed_only:
             lines.append("    Failed connection context only — no usable HTTP response; not attribution evidence.")
         elif context.get("failed_response"):
@@ -524,60 +613,59 @@ def render(report, verbose=False):
                 )
                 lines.append(f"    Prefix: {safe(origin['prefix'])}")
 
-        if verbose or failed_only:
-            origin_lookup = record.get("origin_lookup")
+        origin_lookup = record.get("origin_lookup")
+        ptr = record["ptr"]
+        if (verbose or failed_only or ip in dns_contexts or not record["origins"]
+                or (origin_lookup and lookup_details(origin_lookup))
+                or ptr.get("status") != "NOERROR" or lookup_details(ptr)
+                or not ptr.get("answers")):
             if origin_lookup is not None:
                 lines.append(f"    Origin lookup: {safe(origin_lookup['status'])}; "
                              f"parse errors: {record.get('parse_errors', 0)}")
-                if origin_lookup.get("error"):
-                    lines.append(f"    Origin lookup error: {safe(origin_lookup['error'])}")
+                details = lookup_details(origin_lookup)
+                if details:
+                    lines.append("    Origin lookup detail: " + details)
                 if not record["origins"]:
                     lines.append("    No usable origin records")
             elif "origin_lookup" in record:
-                lines.append("    Origin lookup not performed")
-            lines.append(f"    PTR status: {record['ptr']['status']}")
-            for answer in record["ptr"]["answers"]:
-                if answer["type"] == "PTR":
-                    lines.append(f"    PTR: {safe(answer['value'])}")
+                lines.append("    Origin lookup disabled (--no-asn)" if not report.get("policy", {}).get("asn_lookup", True)
+                             else "    Origin lookup not performed")
+            lines.append(f"    PTR status: {safe(ptr['status'])}")
+            details = lookup_details(ptr)
+            if details:
+                lines.append("    PTR detail: " + details)
+            answers = [answer for answer in ptr["answers"] if answer["type"] == "PTR"]
+            for answer in answers:
+                lines.append(f"    PTR: {safe(answer['value'])}")
+            if not answers:
+                lines.append("    No PTR records observed")
+        for asn in sorted({asn for origin in record["origins"] for asn in origin["asns"]}):
+            description = report["network"]["descriptions"].get(asn)
+            if not description or not description.get("description"):
+                lookup = (description or {}).get("lookup")
+                detail = "not collected (lookup limit or unavailable)"
+                if lookup:
+                    detail = safe(lookup["status"])
+                    extra = lookup_details(lookup)
+                    if extra:
+                        detail += "; " + extra
+                lines.append(f"    AS{asn} description unavailable: {detail}")
 
     for record in report["network"].get("skipped", []):
-        ip = record["ip"]
-        if contexts.get(ip, {}).get("failed_response"):
-            lines.append(f"  {safe(ip)} — enrichment skipped: {safe(record['reason'])}")
-    if not report["network"]["addresses"] and not contexts:
-        lines.append("  No connected IP available for enrichment.")
+        lines.append(f"  {safe(record['ip'])} — enrichment skipped: {safe(record['reason'])}")
+        if record["ip"] in dns_contexts:
+            lines.append("    " + dns_context_line(record["ip"]))
+    if not report["network"]["addresses"] and not report["network"].get("skipped") and not dns_contexts:
+        lines.append("  No connected IP available for enrichment." if not contexts else
+                     "  Connected IP enrichment unavailable.")
 
-    if not verbose and report["dns"]:
-        lines.extend(["", "DNS ADDRESSES"])
-
-        for kind in ("A", "AAAA"):
-            mapping = report["dns"].get(kind, {})
-            addresses = mapping.get("addresses", [])
-
-            if addresses:
-                lines.append(
-                    f"  {kind}: " + short(", ".join(addresses))
-                )
-            else:
-                lines.append(
-                    f"  {kind}: {safe(mapping.get('status', 'unknown'))}"
-                    " (no addresses)"
-                )
+    if report["dns"]:
+        lines.extend(["", "DNS" if verbose else "DNS ADDRESSES"])
+        lines.extend("  " + detail for detail in dns_lines(report["dns"], verbose))
+    elif verbose:
+        lines.extend(["", "DNS", "  No hostname DNS evidence collected."])
 
     if verbose:
-        lines.extend(["", "DNS"])
-
-        for kind, result in report["dns"].items():
-            lines.append(f"  {kind}: {result['status']}")
-
-            for record in result["answers"]:
-                lines.append(
-                    f"    {safe(record['name'])} "
-                    f"{record['ttl']} "
-                    f"{record['type']} "
-                    f"{safe(record['value'])}"
-                )
-
         lines.extend(["", "HTTP HEADERS"])
 
         for protocol, result in report["http"].items():

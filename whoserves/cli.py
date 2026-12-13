@@ -29,6 +29,8 @@ from whoserves.report import (render, filter_headers, advertises_h3,
 
 PROTOCOLS = ("h1", "h2", "h3")
 MIN_CURL = (8, 4, 0)
+INITIAL_DNS_RESERVE_MAX = 5
+MEASUREMENT_BUDGET_ERROR = "insufficient measurement budget remaining"
 
 
 def normalize_target(value):
@@ -178,7 +180,10 @@ def evaluate(report, args, expected):
 
     if not any(usable(result) for result in results.values()):
         if all(r["outcome"] == "skipped" for r in results.values()):
-            unresolved.append("no requested protocol locally available")
+            if any(r.get("error") == MEASUREMENT_BUDGET_ERROR for r in results.values()):
+                unresolved.append("no requested protocol tested within measurement budget")
+            else:
+                unresolved.append("no requested protocol locally available")
         else:
             failed.append("no usable HTTP response")
 
@@ -345,12 +350,12 @@ def investigate(args, host, url, engine, registry):
         return dns_cache[name]
 
     def probe(target, protocol):
-        if budget_remaining() <= 0:
-            result = skipped(protocol, "investigation deadline reached")
-        elif protocol not in engine["protocols"]:
+        if protocol not in engine["protocols"]:
             result = skipped(protocol, "local curl lacks protocol support")
         elif protocol == "h3" and not target.startswith("https://"):
             result = skipped(protocol, "HTTP/3 requires HTTPS")
+        elif budget_remaining() <= 0.1:
+            result = skipped(protocol, MEASUREMENT_BUDGET_ERROR)
         else:
             result = measure_http(
                 engine["path"], target, protocol,
@@ -376,16 +381,43 @@ def investigate(args, host, url, engine, registry):
 
         return result, locations
 
-    dns = dns_for(host)
     results = {}
+    initial_locations = {}
     redirects = {}
     observations = []
+    observation_hosts = {}
 
-    for protocol in args.protocols:
-        result, locations = probe(url, protocol)
-        results[protocol] = result
+    def remember(name, result):
         observations.append(result)
+        observation_hosts.setdefault(name, []).append(result)
 
+    # Initial measurements take priority over independent DNS collection and
+    # optional redirect chains. Leave a small forward-DNS reserve for names;
+    # redistribute unused probe time without introducing concurrency.
+    try:
+        ipaddress.ip_address(host)
+        dns_reserve = 0
+    except ValueError:
+        dns_reserve = min(INITIAL_DNS_RESERVE_MAX, budget_remaining() / 4)
+    eligible = sum(protocol in engine["protocols"] and
+                   (protocol != "h3" or url.startswith("https://"))
+                   for protocol in args.protocols)
+    with investigation_budget(max(0, budget_remaining() - dns_reserve)):
+        for protocol in args.protocols:
+            if protocol in engine["protocols"] and (protocol != "h3" or url.startswith("https://")):
+                with investigation_budget(budget_remaining() / eligible):
+                    result, locations = probe(url, protocol)
+                eligible -= 1
+            else:
+                result, locations = probe(url, protocol)
+            results[protocol] = result
+            initial_locations[protocol] = locations
+            remember(host, result)
+
+    dns = dns_for(host)
+    for protocol in args.protocols:
+        result = results[protocol]
+        locations = initial_locations[protocol]
         redirect = {
             "state": "not_observed" if not usable(result)
                      else "not_redirect",
@@ -440,7 +472,7 @@ def investigate(args, host, url, engine, registry):
 
             result, locations = probe(destination, protocol)
 
-            observations.append(result)
+            remember(next_host, result)
 
             redirect["hops"].append({
                 "target": next_host,
@@ -451,7 +483,8 @@ def investigate(args, host, url, engine, registry):
             current = destination
 
             if not usable(result):
-                redirect["state"] = "error"
+                redirect["state"] = ("deadline" if result.get("error") == MEASUREMENT_BUDGET_ERROR
+                                     else "error")
                 break
 
             if result["http_status"] not in REDIRECT_CODES:
@@ -461,30 +494,60 @@ def investigate(args, host, url, engine, registry):
     # Enrich actual curl-reported peers, including failed transfers. Give
     # usable responses priority under the existing lookup and time limits.
     address_context = {}
-    for result in observations:
-        if result["outcome"] == "skipped":
+    hosts_with_peers = set()
+    for name, transfers in observation_hosts.items():
+        for result in transfers:
+            if result["outcome"] == "skipped":
+                continue
+            raw_ip = result["metrics"].get("remote_ip")
+            if not raw_ip:
+                continue
+            try:
+                ip = str(ipaddress.ip_address(raw_ip))
+            except ValueError:
+                continue
+            hosts_with_peers.add(name)
+            context = address_context.setdefault(ip, {
+                "usable_response": False, "failed_response": False,
+            })
+            context["usable_response" if usable(result) else "failed_response"] = True
+
+    # Use linked forward answers only for attempted hosts with no peer.
+    # DNS resolution is not proof that a connection reached an address.
+    dns_address_context = {}
+    for name, transfers in observation_hosts.items():
+        if name in hosts_with_peers or not any(
+            result["outcome"] != "skipped" and not usable(result) for result in transfers
+        ):
             continue
-        raw_ip = result["metrics"].get("remote_ip")
-        if not raw_ip:
-            continue
-        try:
-            ip = str(ipaddress.ip_address(raw_ip))
-        except ValueError:
-            continue
-        context = address_context.setdefault(ip, {
-            "usable_response": False, "failed_response": False,
-        })
-        context["usable_response" if usable(result) else "failed_response"] = True
+        for kind, version in (("A", 4), ("AAAA", 6)):
+            mapping = dns_cache.get(name, {}).get(kind, {})
+            if (args.family not in (None, version) or mapping.get("status") != "NOERROR"
+                    or mapping.get("issue") or not mapping.get("chain")
+                    or mapping["chain"][0] != name):
+                continue
+            for raw_ip in mapping.get("addresses", []):
+                try:
+                    address = ipaddress.ip_address(raw_ip)
+                except ValueError:
+                    continue
+                if address.version != version or "%" in str(address):
+                    continue
+                names = dns_address_context.setdefault(str(address), [])
+                if name not in names:
+                    names.append(name)
 
     ips = sorted(address_context, key=lambda ip: (
         not address_context[ip]["usable_response"], ip
     ))
+    ips.extend(ip for ip in sorted(dns_address_context) if ip not in address_context)
     network = collect_network(
         ips, args.resolver, lookup_asn=not args.no_asn
     )
-    # Context is not a provider vote. attribute_path still requires a
-    # usable response before inspecting any network or DNS evidence.
+    # Both provenance maps share one bounded enrichment pass. Only actual
+    # usable response paths are eligible for attribution.
     network["address_context"] = address_context
+    network["dns_address_context"] = dns_address_context
 
     attribution = attribute(
         host, results, dns, network, registry
@@ -530,6 +593,8 @@ def investigate(args, host, url, engine, registry):
             "connect_timeout_seconds": args.connect_timeout,
             "request_timeout_seconds": args.max_time,
             "deadline_seconds": args.deadline,
+            "measurement_order": "initial_http_then_dns_then_redirects_then_network",
+            "initial_dns_reserve_seconds": round(dns_reserve, 3),
             "asn_lookup": not args.no_asn,
             "dns_timeout_seconds": DNS_TIMEOUT,
             "dns_retry_timeout_seconds": DNS_RETRY_TIMEOUT,

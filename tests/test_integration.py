@@ -257,9 +257,9 @@ class TestIntegration(unittest.TestCase):
             args.include_sensitive_header_values = sensitive
             responses = [measured("h1", IP, 301, {"location": ["https://other.example/?private=example"],
                                                  "x-example-edge": ["first"], "set-cookie": ["synthetic-cookie", "synthetic-cookie-two"]}),
+                         measured("h2", IP, 403, {"cf-ray": ["example-XYZ"], "x-example-edge": ["third"]}),
                          measured("h1", other_ip, 503, {"cf-ray": ["example-XYZ"], "x-example-edge": ["second"],
-                                                         "www-authenticate": ["synthetic-challenge"]}),
-                         measured("h2", IP, 403, {"cf-ray": ["example-XYZ"], "x-example-edge": ["third"]})]
+                                                         "www-authenticate": ["synthetic-challenge"]})]
             with patch("whoserves.cli.collect_dns", side_effect=[dns, other_dns]) as d, \
                     patch("whoserves.cli.collect_network", return_value=network) as n, \
                     patch("whoserves.cli.measure_http", side_effect=responses) as h:

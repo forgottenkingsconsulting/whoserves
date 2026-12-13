@@ -117,13 +117,41 @@ The registry covers ten delivery networks: Akamai, Cloudflare, Amazon CloudFront
 
 UNKNOWN does not mean the investigation failed. WhoServes still reports the connected addresses, DNS records, BGP origin ASNs and available AS descriptions, reverse DNS, HTTP status, selected response headers and timing data. If an unclassified path has a routing origin, the report highlights it as an operator lead. A single described origin is shown as a likely origin operator; multiple or undescribed origins are shown as possibilities rather than arbitrarily choosing one. These leads are routing evidence, not formal LIKELY or VERIFIED delivery-network attribution. They do not count as provider votes or satisfy an expected-provider requirement. Use `--verbose` for additional evidence or `--json` for automation. Header values are filtered by default, independently of attribution success. JSON includes the observed header-name inventory, omitted/protected value names and structured evidence matrices for each initial path and followed redirect hop. Use `--json --include-header-values` to export additional captured values for independent analysis; known sensitive header names remain protected. For authorized debugging only, `--json --include-sensitive-header-values` explicitly exports all captured values from usable responses, including cookies, authentication headers and raw redirect locations, and implies the additional-values option. A warning goes to stderr; protect the JSON output. Review reports before sharing: arbitrary values can still contain sensitive data. WhoServes provides evidence even when it cannot identify a provider; external enrichment is operator-controlled and does not change its attribution decision.
 
-When no usable HTTP response is observed, WhoServes still enriches valid peer IPs reported by curl, including failed TLS connections. The NETWORK section labels failed-only peer data as diagnostic context; it does not establish provider attribution or turn a failure into a successful qualification. No peer is inferred from DNS alone. Some curl versions or failure modes do not report a peer. Usable response peers take priority under existing enrichment limits.
+When no usable HTTP response is observed, WhoServes still enriches valid peer IPs reported by curl, including failed TLS connections. The NETWORK section labels failed-only peer data as diagnostic context; it does not establish provider attribution or turn a failure into a successful qualification. No peer is inferred from DNS alone. If an attempted hostname has failed transfers and no reported peer, its valid linked A/AAAA addresses may be enriched separately as DNS-resolved diagnostic context, not attribution evidence. Actual usable peers and failed peers take priority over these addresses within the shared lookup budget. Some curl versions or failure modes do not report a peer. Usable response peers take priority under existing enrichment limits. Partial HTTP transfers retain diagnostic status, negotiated protocol, available timing and body/header observations without becoming usable responses. If curl returns a damaged capture, independently valid fields are retained and capture defects are reported; malformed captures are never usable responses. Human reports explain unavailable DNS and routing evidence, retries and skipped enrichment; followed redirects retain their own DNS context.
+
+Initial HTTP probes are prioritized before independent DNS and optional redirect chains. Under a constrained deadline, supported probes share time, with a small forward-DNS reserve for hostnames; effective request timeouts can be reduced and reported. The overall deadline is not extended, and later evidence may remain unavailable. See [Usage](docs/usage.md).
 
 DNS collection is bounded: a two-second initial dig attempt and one conditional three-second retry for timeout/no reply or SERVFAIL, within the investigation deadline. Successful and valid negative answers are not retried. JSON preserves the attempt history and final result for forward DNS, PTR and ASN lookups; missing evidence remains explicit. See [Automation](docs/automation.md).
 
 VERIFIED means evidence corroboration under the bundled rules, not cryptographic authentication of provider identity or proof of the site's complete delivery architecture. Results describe the observed endpoint from the measurement vantage point. Signatures may change, and evidence can be missing or misleading.
 
 See [Attribution](docs/attribution.md) for the full methodology and [Provider signatures](docs/providers.md) for the rules and maintenance policy.
+
+## Diagnostic completeness matrix
+
+A failed investigation must remain informative. This table specifies minimum diagnostic evidence for representative failure and degraded-observation scenarios, when that evidence has been safely collected. Both concise and verbose text reports must explain the retained evidence or its absence; JSON preserves structured observations and provenance. These are acceptance cases, not a promise that every network failure yields every measurement. The attribution matrices above remain authoritative for provider identification.
+
+The expected aggregate state and exit code below assume no additional operator qualification requirements, except explicitly requested redirect following, and no other usable paths unless stated. The test suite reads this table and exercises the collection/reporting pipeline for each row; the lower-level regression tests enforce detailed parsing, lookup limits, privacy, deadlines and protocol scheduling.
+
+| Diagnostic scenario | Minimum text evidence (when available) | Aggregate attribution | Exit code |
+|---|---|---|---|
+| TLS rejection with peer | certificate verification failed; TLS verify result; Failed connection context only; AS13335; PTR: peer.example. | NOT_OBSERVED | 20 |
+| Connection failure without peer | connection failed; No connected IP available; DNS-resolved context only; AS13335; PTR: peer.example. | NOT_OBSERVED | 20 |
+| Name does not exist | host resolution failed; NXDOMAIN; No connected IP available | NOT_OBSERVED | 20 |
+| DNS retry exhausted | DNS query timed out; 2 attempts; No connected IP available | NOT_OBSERVED | 20 |
+| DNS retry recovered | retry recovered; HTTP=200 | UNKNOWN | 0 |
+| Partial HTTP transfer | Partial HTTP evidence: status 200; Negotiated: HTTP/1.1; TTFB:; Body bytes received: 4; x-cache: HIT; not attribution evidence | NOT_OBSERVED | 20 |
+| Damaged capture | Capture defects; invalid_metric:time_total; Partial HTTP evidence: status 302; TTFB:; not attribution evidence | NOT_OBSERVED | 20 |
+| Origin lookup unavailable | Origin lookup: SERVFAIL; No usable origin records; PTR: peer.example. | UNKNOWN | 0 |
+| Origin lookup disabled | Origin lookup disabled (--no-asn); PTR: peer.example. | UNKNOWN | 0 |
+| Non-public peer | enrichment skipped: not a public unicast address | UNKNOWN | 0 |
+| Enrichment limit reached | enrichment skipped: IP lookup limit reached | UNKNOWN | 0 |
+| Failed followed redirect | Redirect (H1): error; Hop DNS:; SERVFAIL; diagnostic context only | UNKNOWN | 10 |
+| Unsupported local protocol | local curl lacks protocol support | NOT_OBSERVED | 10 |
+| Measurement budget exhausted | insufficient measurement budget remaining; investigation deadline reached | NOT_OBSERVED | 10 |
+| Mixed failed and usable paths | certificate verification failed; HTTP=200; only usable responses qualify for attribution | UNKNOWN | 0 |
+
+The AS number and hostname in the first two rows are synthetic test fixture evidence, not required values for real targets. Failed and skipped paths must have no attribution candidates, origin candidates or voting matrix rows. Diagnostic enrichment cannot turn an unsuccessful investigation into success. Failed or malformed captures cannot trigger redirect follow-up or broaden header export, even with sensitive-value opt-in. Missing evidence, including data discarded by resource guards, must not be fabricated. Initial probes retain priority under the shared deadline; later operations remain best-effort.
 
 ## Examples
 
