@@ -110,7 +110,7 @@ class TestIntegration(unittest.TestCase):
                          [{"asn": 64497, "as_name": "Other Networks"}])
         for verbose in (False, True):
             text = render(report, verbose=verbose)
-            self.assertIn("Network:      Unclassified", text)
+            self.assertIn("Network:        Unclassified", text)
             self.assertIn("Possible operator(s)", text)
             self.assertIn("Origin hint: AS64496 Example Networks", text)
             self.assertIn("Origin hint: AS64497 Other Networks", text)
@@ -162,8 +162,8 @@ class TestIntegration(unittest.TestCase):
         self.assertEqual(machine["paths"]["h3"]["state"], "NOT_OBSERVED")
         for verbose in (False, True):
             text = render(report, verbose=verbose)
-            self.assertIn("Network:      Akamai", text)
-            self.assertIn("Attribution:  VERIFIED", text)
+            self.assertIn("Network:        Akamai", text)
+            self.assertIn("Attribution:    VERIFIED", text)
             self.assertIn("Secondary (H1) | Fastly | x-served-by:", text)
             self.assertIn("Akamai: DNS=MATCH | ASN=MATCH | HTTP headers=NO MATCH | 2/3", text)
             self.assertIn("Fastly (secondary): DNS=NO MATCH | ASN=NO MATCH | HTTP headers=MATCH | 1/3", text)
@@ -226,7 +226,8 @@ class TestIntegration(unittest.TestCase):
         self.assertEqual(hop["secondary_candidates"], {})
         for verbose in (False, True):
             text = render(report, verbose=verbose)
-            self.assertIn("Network:      Akamai", text)
+            self.assertIn("Network:        Akamai", text)
+            self.assertIn("Family matches: 2/3 (DNS, ASN)", text)
             self.assertIn("Secondary (H2) | Apple | dns: edge.aaplimg.com", text)
             self.assertIn("Apple (secondary): DNS=MATCH | ASN=NO MATCH | HTTP headers=NO MATCH | 1/3", text)
             self.assertIn("unique terminal DNS provider and all observed origin ASNs agree", text)

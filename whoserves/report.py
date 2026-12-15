@@ -168,12 +168,12 @@ RULE_EXPLANATIONS = {
 }
 
 AGGREGATE_EXPLANATIONS = {
-    "VERIFIED": "All observed initial paths are VERIFIED for the same provider.",
-    "LIKELY": "Observed initial paths identify the same provider; at least one is only LIKELY.",
-    "UNKNOWN": "No observed initial path identifies a registered provider.",
-    "CONFLICT": "At least one observed initial path has unresolved competing evidence.",
-    "MULTIPLE": "Different providers are identified on observed initial paths, without a path-level conflict.",
-    "PARTIAL": "Some observed initial paths identify a provider; others are UNKNOWN.",
+    "VERIFIED": "All usable initial HTTP responses are attributed to the same provider with VERIFIED confidence.",
+    "LIKELY": "All usable initial HTTP responses identify the same provider; at least one is only LIKELY.",
+    "UNKNOWN": "No usable initial HTTP response identifies a registered provider.",
+    "CONFLICT": "At least one usable initial HTTP response has unresolved competing evidence.",
+    "MULTIPLE": "Different providers are identified across usable initial HTTP responses, with no conflict within an individual response.",
+    "PARTIAL": "Some usable initial HTTP responses identify a provider; others are UNKNOWN.",
     "NOT_OBSERVED": "No usable initial HTTP response was observed.",
 }
 
@@ -201,6 +201,31 @@ def evidence_matrix(path):
                 "matching_families": item["votes"],
             })
     return {"available": available, "rows": rows, "total_families": len(FAMILY_LABELS)}
+
+
+def family_match_summary(attribution):
+    """Summarize primary network votes without pooling independent responses."""
+    state = attribution["state"]
+    total = len(FAMILY_LABELS)
+    if state == "NOT_OBSERVED":
+        return "N/A"
+    if state in ("CONFLICT", "MULTIPLE"):
+        return "See protocol results"
+    if state == "UNKNOWN":
+        return f"0/{total}"
+
+    provider = attribution["provider"]
+    matches = [tuple(label for family, label in FAMILY_LABELS
+                     if family in path["candidates"].get(provider, {}).get("families", ()))
+               for path in attribution["paths"].values()
+               if path["state"] != "NOT_OBSERVED"]
+    low, high = min(map(len, matches)), max(map(len, matches))
+    count = f"{low}-{high}" if low != high else str(low)
+    if state == "PARTIAL":
+        return f"{count}/{total} (some responses unclassified)"
+    if any(match != matches[0] for match in matches[1:]):
+        return f"{count}/{total} (varies by protocol)"
+    return f"{count}/{total} ({', '.join(matches[0])})"
 
 
 def attribution_explanation(path):
@@ -256,6 +281,69 @@ def dns_lines(dns, verbose=False):
     return lines
 
 
+def dns_attribution_lines(dns, attribution):
+    """Explain existing initial-response DNS votes without reclassification."""
+    lines = []
+    for kind in ("A", "AAAA"):
+        result = dns.get(kind)
+        if result is None:
+            lines.append(f"{kind}: not collected")
+            continue
+        count = len(result.get("addresses", []))
+        status = result.get("status", "unknown")
+        noun = "address" if count == 1 else "addresses"
+        lines.append(f"{kind}: {count} {noun} observed; lookup status: {safe(status)}")
+        chain = result.get("chain", [])
+        if len(chain) > 1:
+            label = "Observed CNAME chain (mapping incomplete)" if result.get("issue") else "CNAME chain"
+            lines.append(f"  {label}: {safe(' -> '.join(chain))}")
+        elif status == "NOERROR" and not result.get("issue"):
+            lines.append("  CNAME chain: none observed")
+        else:
+            lines.append("  CNAME chain: not established")
+        details = lookup_details(result)
+        if details:
+            lines.append("  " + details)
+
+    for protocol, path in attribution["paths"].items():
+        prefix = safe(protocol.upper())
+        if path["state"] == "NOT_OBSERVED":
+            lines.append(f"{prefix}: NOT_OBSERVED (no usable HTTP response)")
+            continue
+        matrix = path.get("evidence_matrix") or evidence_matrix(path)
+        if matrix["available"]["dns"]:
+            context = "DNS linked to connected IP"
+        else:
+            ip = path.get("remote_ip") or ""
+            kind = "AAAA" if ":" in ip else "A"
+            result = dns.get(kind)
+            if result is None:
+                context = f"{kind} lookup not collected"
+            elif result.get("issue"):
+                context = f"{kind} mapping unavailable: {safe(result['issue'])}"
+            elif result.get("status") != "NOERROR":
+                context = f"{kind} lookup status: {safe(result.get('status', 'unknown'))}"
+            elif not result.get("addresses"):
+                context = f"no mapped {kind} addresses observed"
+            elif ip not in result["addresses"]:
+                context = f"connected IP not in mapped {kind} addresses"
+            else:
+                context = "no usable DNS chain linked to connected IP"
+        for row in matrix["rows"]:
+            cell = row["cells"]["dns"]
+            name = safe(row["display"])
+            if row["role"] == "secondary":
+                name += " (secondary)"
+            reason = {
+                "MATCH": "registered DNS signature matched",
+                "NO_MATCH": ("no registered DNS signature matched" if row["role"] == "unclassified"
+                             else "no registered DNS signature matched this candidate"),
+                "UNAVAILABLE": "DNS evidence not linked to this response",
+            }[cell]
+            lines.append(f"{prefix} | {name}: {cell.replace('_', ' ')} ({reason}; {context})")
+    return lines
+
+
 def failure_details(result, verbose=False):
     """Retain diagnostic measurements without declaring a usable response."""
     metrics = result["metrics"]
@@ -300,9 +388,10 @@ def render(report, verbose=False):
         f"WHOSERVES {report['version']}",
         "Forgotten Kings Consulting",
         "",
-        f"Target:       {safe(report['target'])}",
-        f"Timestamp:    {report['timestamp_utc']}",
-        f"Attribution:  {attribution['state']}",
+        f"Target:         {safe(report['target'])}",
+        f"Timestamp:      {report['timestamp_utc']}",
+        f"Attribution:    {attribution['state']}",
+        f"Family matches: {family_match_summary(attribution)}",
     ]
 
     displays = {}
@@ -318,9 +407,9 @@ def render(report, verbose=False):
     else:
         names = "Unclassified" if attribution["state"] == "UNKNOWN" else "Unknown"
 
-    lines.append(f"Network:      {safe(names)}")
+    lines.append(f"Network:        {safe(names)}")
     lines.append(
-        f"Paths:        {attribution['observed_paths']}"
+        f"HTTP responses: {attribution['observed_paths']}"
         f"/{len(report['http'])} observed"
     )
     # Show leads near the conclusion, but never use them as provider votes.
@@ -328,15 +417,15 @@ def render(report, verbose=False):
                if path["state"] == "UNKNOWN"]
     leads = sorted({lead for path in unknown for lead in origin_leads(path)})
     if leads:
-        label = ("Likely origin operator (unclassified paths; origin ASN only):"
+        label = ("Likely origin operator (unclassified responses; origin ASN only):"
                  if len(leads) == 1 and any(
                      item.get("as_name") for path in unknown
                      for item in path.get("origin_candidates", [])
-                 ) else "Possible operator(s) (unclassified paths; origin ASN only):")
+                 ) else "Possible operator(s) (unclassified responses; origin ASN only):")
         lines.append(label)
         lines.extend("  " + lead for lead in leads)
         lines.append("  Routing hints, not verified delivery-network attribution.")
-    lines.append("Reason:       " + AGGREGATE_EXPLANATIONS[attribution["state"]])
+    lines.append("Reason:         " + AGGREGATE_EXPLANATIONS[attribution["state"]])
     lines.extend(["", "HTTP PROTOCOLS"])
 
     for protocol, result in report["http"].items():
@@ -600,7 +689,7 @@ def render(report, verbose=False):
         if failed_only:
             lines.append("    Failed connection context only — no usable HTTP response; not attribution evidence.")
         elif context.get("failed_response"):
-            lines.append("    Shared with a failed path; only usable responses qualify for attribution.")
+            lines.append("    Shared with a failed transfer; only usable responses qualify for attribution.")
 
         for origin in record["origins"]:
             for asn in origin["asns"]:
@@ -666,6 +755,9 @@ def render(report, verbose=False):
         lines.extend(["", "DNS", "  No hostname DNS evidence collected."])
 
     if verbose:
+        lines.extend(["", "DNS ATTRIBUTION"])
+        lines.extend("  " + detail for detail in
+                     dns_attribution_lines(report["dns"], attribution))
         lines.extend(["", "HTTP HEADERS"])
 
         for protocol, result in report["http"].items():
@@ -682,7 +774,7 @@ def render(report, verbose=False):
         "",
         f"Response body bytes: {report['total_body_bytes']}",
         f"Investigation elapsed: {report['runtime']['elapsed_seconds']:.3f} s",
-        "Attribution applies to the observed paths at this vantage point.",
+        "Attribution applies to the observed HTTP responses at this vantage point.",
     ])
 
     if report["runtime"]["deadline_reached"]:

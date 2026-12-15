@@ -107,7 +107,12 @@ class TestDiagnosticMatrix(unittest.TestCase):
         elif name == "Measurement budget exhausted":
             budget = investigation_budget(0)
             responses = []
-        elif name == "Mixed failed and usable paths":
+        elif name == "Two redirects and unsupported HTTP/3":
+            args.protocols = ["h1", "h2", "h3"]
+            responses = [result(p, status=301, headers={"location": ["https://www.example.com/"]})
+                         for p in ("h1", "h2")]
+            network["addresses"][IP] = origin(16625)
+        elif name == "Mixed failed and usable probes":
             args.protocols = ["h1", "h2"]
             responses = [tls(), result("h2")]
             network["addresses"][IP] = origin(64496)
@@ -121,12 +126,31 @@ class TestDiagnosticMatrix(unittest.TestCase):
         report["qualification"] = evaluate(report, args, None)
         return report
 
+    def test_http_response_summary_for_redirects_and_skipped_protocol(self):
+        report = self.scenario("Two redirects and unsupported HTTP/3")
+        machine = json.loads(json.dumps(report, allow_nan=False))
+        self.assertEqual(machine["attribution"]["observed_paths"], 2)
+        self.assertEqual(machine["attribution"]["state"], "LIKELY")
+        self.assertEqual(machine["attribution"]["provider"], "akamai")
+        self.assertEqual(set(machine["attribution"]["paths"]), {"h1", "h2", "h3"})
+        self.assertEqual(machine["http"]["h3"]["outcome"], "skipped")
+        self.assertEqual(machine["qualification"]["exit_code"], 0)
+        for verbose in (False, True):
+            text = render(report, verbose=verbose)
+            self.assertIn("Attribution:    LIKELY\nFamily matches: 1/3 (ASN)\nNetwork:        Akamai", text)
+            self.assertIn("HTTP responses: 2/3 observed", text)
+            self.assertIn("All usable initial HTTP responses identify the same provider; at least one is only LIKELY.", text)
+            self.assertIn("Attribution applies to the observed HTTP responses at this vantage point.", text)
+            self.assertNotIn("\nPaths:", text)
+            self.assertNotIn("observed initial paths", text)
+            self.assertNotIn("observed paths", text)
+
     def test_readme_diagnostic_matrix(self):
         rows = read_policy_table("| Diagnostic scenario | Minimum text evidence (when available) | Aggregate attribution | Exit code |")
         scenarios = {"TLS rejection with peer", "Connection failure without peer", "Name does not exist",
                      "DNS retry exhausted", "DNS retry recovered", "Partial HTTP transfer", "Damaged capture",
                      "Origin lookup unavailable", "Origin lookup disabled", "Non-public peer", "Enrichment limit reached",
-                     "Failed followed redirect", "Unsupported local protocol", "Measurement budget exhausted", "Mixed failed and usable paths"}
+                     "Failed followed redirect", "Unsupported local protocol", "Measurement budget exhausted", "Mixed failed and usable probes"}
         self.assertEqual(len(rows), len(scenarios))
         self.assertEqual({row[0] for row in rows}, scenarios)
         for name, evidence, state, code in rows:
@@ -144,6 +168,13 @@ class TestDiagnosticMatrix(unittest.TestCase):
                         self.assertEqual(http["header_inventory"]["additional_values"], {})
                 for verbose in (False, True):
                     text = render(report, verbose=verbose)
+                    count = sum(usable(http) for http in machine["http"].values())
+                    self.assertEqual(machine["attribution"]["observed_paths"], count)
+                    self.assertIn(f"HTTP responses: {count}/{len(machine['http'])} observed", text)
+                    if state in ("UNKNOWN", "NOT_OBSERVED"):
+                        self.assertIn("Family matches: " + ("0/3" if state == "UNKNOWN" else "N/A"), text)
+                    self.assertIn("Attribution applies to the observed HTTP responses at this vantage point.", text)
+                    self.assertNotIn("\nPaths:", text)
                     for required in evidence.split("; "):
                         self.assertTrue(required)
                         self.assertIn(required, text)
@@ -187,7 +218,7 @@ class TestDiagnosticMatrix(unittest.TestCase):
                     self.assertEqual(machine["redirects"]["h1"]["hops"], [])
                 elif name == "Failed followed redirect":
                     self.assertEqual(machine["redirects"]["h1"]["hops"][0]["dns"]["A"]["status"], "SERVFAIL")
-                elif name == "Mixed failed and usable paths":
+                elif name == "Mixed failed and usable probes":
                     self.assertEqual(machine["network"]["address_context"][IP], {"usable_response": True, "failed_response": True})
 
 

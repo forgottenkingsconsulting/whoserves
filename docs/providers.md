@@ -19,7 +19,7 @@ Domain suffixes below must be linked to the connected address. Header names, tok
 | Microsoft | azurefd.net | 8075 | None |
 | Apple | aaplimg.com | 714 | None |
 
-The five operator-level profiles identify a network, not a specific CDN product. Ordinary website brand names are not voting DNS suffixes. A third-party delivery network may serve any of these organizations' websites.
+Network attribution identifies the delivery network serving an observed HTTP response. It does not necessarily identify a specific CDN product or service. Ordinary website brand names are not voting DNS signatures, and an organization's website may be served by a third-party delivery network.
 
 ## Evidence basis and limitations
 
@@ -37,7 +37,7 @@ The following references were used during initial registry review. Documentation
 - **Microsoft:** [global network AS8075](https://learn.microsoft.com/en-us/azure/internet-peering/overview-peering-service) and [documented Front Door CNAME](https://learn.microsoft.com/en-us/azure/frontdoor/front-door-custom-domain). Generic IIS and Azure hosting alone are not proof of a particular CDN service.
 - **Apple:** [PeeringDB AS714](https://www.peeringdb.com/net?asn=714), [observed DNS association](https://who.is/dns/apple.com) and [routing corroboration](https://bgp.he.net/dns/usnyc3-ntp-001.aaplimg.com). The aaplimg suffix is an observed association, not an exhaustive list or proof of Apple Edge Cache.
 
-The original five profiles have live observations and synthetic regression coverage. The five additional operator profiles have synthetic regression coverage; live acceptance of the expanded registry is pending. The rules are intentionally non-exhaustive and are not provider ground truth.
+Network profiles have synthetic regression coverage and supporting live observations from development testing. These observations are representative, not exhaustive validation of every signature or delivery configuration. The rules are intentionally non-exhaustive and are not provider ground truth.
 
 ## Service identities
 

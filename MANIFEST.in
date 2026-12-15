@@ -1,0 +1,2 @@
+include CHANGELOG.md SECURITY.md
+include docs/attribution.md docs/automation.md docs/installation.md docs/providers.md docs/usage.md

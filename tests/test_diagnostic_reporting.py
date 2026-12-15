@@ -63,6 +63,20 @@ class TestDiagnosticReporting(unittest.TestCase):
             self.assertNotIn("private-test-value", text)
             self.assertNotIn("unexported-test-value", text)
 
+    def test_dns_attribution_verbose_only_and_no_mutation(self):
+        dns = {"A": dns_response(chain=["example.com", "edge.map.fastly.net"],
+                                 addresses=[IP], issue=None)}
+        report = self.collect([response(headers={"x-served-by": ["cache-xyz12345-XYZ"]})], dns=dns)
+        before = json.dumps(report, sort_keys=True)
+        concise = render(report)
+        verbose = render(report, verbose=True)
+        self.assertNotIn("DNS ATTRIBUTION", concise)
+        self.assertIn("DNS ATTRIBUTION", verbose)
+        self.assertIn("H1 | Fastly: MATCH", verbose)
+        self.assertIn("AAAA: not collected", verbose)
+        self.assertEqual(json.dumps(report, sort_keys=True), before)
+        self.assertEqual(render(report), concise)
+
     def test_partial_http_no_votes_or_sensitive_export(self):
         report = self.collect([failure(partial=True)])
         self.check_text(report, "Partial HTTP evidence: status 200", "not attribution evidence",

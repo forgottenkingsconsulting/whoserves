@@ -4,8 +4,8 @@ from pathlib import Path
 
 from whoserves.attribution import attribute, attribute_path, load_registry
 
-from whoserves.report import (advertises_h3, attribution_explanation, evidence_matrix,
-                              filter_headers, header_inventory, short)
+from whoserves.report import (advertises_h3, attribution_explanation, dns_attribution_lines, evidence_matrix,
+                              family_match_summary, filter_headers, header_inventory, short)
 
 
 README = Path(__file__).resolve().parents[1] / "README.md"
@@ -26,6 +26,80 @@ def read_policy_table(header):
 
 
 class TestReporting(unittest.TestCase):
+
+    def test_family_summary_all_single_and_paired_masks(self):
+        registry = load_registry()
+        labels = ("DNS", "ASN", "HTTP headers")
+        ips = ("192.0.2.10", "2001:db8::10")
+        for masks in [(mask,) for mask in range(8)] + list(product(range(8), repeat=2)):
+            with self.subTest(masks=masks):
+                dns, results = {}, {}
+                network = {"addresses": {}, "descriptions": {}}
+                for index, mask in enumerate(masks):
+                    ip = ips[index]
+                    dns[("A", "AAAA")[index]] = {
+                        "chain": ["example.com", "edge.cloudflare.net" if mask & 1 else "edge.example.com"],
+                        "addresses": [ip], "issue": None}
+                    network["addresses"][ip] = {"origins": [{"asns": [13335 if mask & 2 else 64496]}]}
+                    results[("h1", "h2")[index]] = {
+                        "metrics": {"remote_ip": ip}, "response_received": True,
+                        "outcome": "response", "headers": {"cf-ray": ["synthetic-XYZ"]} if mask & 4 else {}}
+                results["h3"] = {"outcome": "error", "metrics": {"remote_ip": ips[0]},
+                                 "response_received": False, "headers": {"cf-ray": ["synthetic-XYZ"]}}
+                report = attribute("example.com", results, dns, network, registry)
+                counts = [mask.bit_count() for mask in masks]
+                lo, hi = min(counts), max(counts)
+                count = str(lo) if lo == hi else f"{lo}-{hi}"
+                if hi == 0:
+                    self.assertEqual(report["state"], "UNKNOWN")
+                    expected = "0/3"
+                elif lo == 0:
+                    self.assertEqual(report["state"], "PARTIAL")
+                    expected = f"{count}/3 (some responses unclassified)"
+                elif len(set(masks)) > 1:
+                    expected = f"{count}/3 (varies by protocol)"
+                else:
+                    names = ", ".join(label for bit, label in enumerate(labels) if masks[0] & (1 << bit))
+                    expected = f"{count}/3 ({names})"
+                self.assertEqual(family_match_summary(report), expected)
+                self.assertEqual(report["observed_paths"], len(masks))
+
+    def test_family_summary_conflict_multiple_no_response_and_service(self):
+        registry = load_registry()
+        ip, other = "192.0.2.10", "198.51.100.20"
+        network = {"addresses": {ip: {"origins": [{"asns": [13335]}]},
+                                 other: {"origins": [{"asns": [54113]}]}}, "descriptions": {}}
+        def response(address, headers=None):
+            return {"metrics": {"remote_ip": address}, "response_received": True,
+                    "outcome": "response", "headers": headers or {}}
+        multiple = attribute("example.com", {"h1": response(ip), "h2": response(other)}, {}, network, registry)
+        self.assertEqual(multiple["state"], "MULTIPLE")
+        self.assertEqual(family_match_summary(multiple), "See protocol results")
+        conflict = attribute("example.com", {"h1": response(ip), "h2": response(other, {"cf-ray": ["synthetic-XYZ"]})}, {}, network, registry)
+        self.assertEqual(conflict["state"], "CONFLICT")
+        self.assertEqual(family_match_summary(conflict), "See protocol results")
+        absent = attribute("example.com", {"h1": {"outcome": "skipped"}}, {}, network, registry)
+        self.assertEqual(absent["state"], "NOT_OBSERVED")
+        self.assertEqual(family_match_summary(absent), "N/A")
+        service = attribute("cdn.jsdelivr.net", {"h1": response(ip, {"x-jsd-version": ["1.0"]})}, {}, {"addresses": {}, "descriptions": {}}, registry)
+        self.assertEqual(service["paths"]["h1"]["services"][0]["state"], "VERIFIED")
+        self.assertEqual(service["state"], "UNKNOWN")
+        self.assertEqual(family_match_summary(service), "0/3")
+        dns = {"A": {"chain": ["example.com", "edge.cloudflare.net"], "addresses": [ip], "issue": None}}
+        secondary = attribute("example.com", {"h1": response(ip, {"x-served-by": ["cache-xyz12345-XYZ"]})}, dns, network, registry)
+        self.assertEqual(secondary["paths"]["h1"]["secondary_candidates"]["fastly"]["families"], ["headers"])
+        self.assertEqual(family_match_summary(secondary), "2/3 (DNS, ASN)")
+        # Unavailable DNS/ASN do not shrink the denominator; multiple header
+        # signatures still represent only one family.
+        header_only = response(ip, {"cf-ray": ["synthetic-XYZ"], "server": ["cloudflare"]})
+        unavailable = attribute("example.com", {"h1": header_only}, {}, {"addresses": {}, "descriptions": {}}, registry)
+        self.assertEqual(family_match_summary(unavailable), "1/3 (HTTP headers)")
+        # Three usable responses can have a different family set only on the
+        # final protocol. The range includes that response, not a union.
+        triple = attribute("example.com", {"h1": response(ip), "h2": response(ip),
+                                           "h3": header_only}, dns, network, registry)
+        self.assertEqual(triple["state"], "VERIFIED")
+        self.assertEqual(family_match_summary(triple), "2-3/3 (varies by protocol)")
 
     def test_all_eight_evidence_rows(self):
         registry = load_registry()
@@ -198,6 +272,89 @@ class TestReporting(unittest.TestCase):
         self.assertEqual(evidence_matrix(path), {"available": dict(dns=False, asn=False, headers=False),
                                                 "rows": [], "total_families": 3})
         self.assertEqual(attribution_explanation(path), ["NOT_OBSERVED: no usable HTTP response."])
+
+    def test_verbose_dns_attribution_linkage_and_missing_evidence(self):
+        registry = load_registry()
+        ip, ip6 = "192.0.2.10", "2001:db8::10"
+        headers = {"x-served-by": ["cache-xyz12345-XYZ"]}
+        def response(peer):
+            return {"metrics": {"remote_ip": peer}, "response_received": True,
+                    "outcome": "response", "headers": headers}
+        def mapping(chain, addresses, status="NOERROR", issue=None):
+            return dict(chain=chain, addresses=addresses, status=status, issue=issue)
+        network = {"addresses": {peer: {"origins": [{"asns": [54113]}]}
+                                 for peer in (ip, ip6)}, "descriptions": {}}
+        for chain, expected, count in ((["example.com"], "NO MATCH", 2),
+                                       (["example.com", "edge.map.fastly.net"], "MATCH", 3),
+                                       (["edge.map.fastly.net"], "MATCH", 3)):
+            with self.subTest(chain=chain):
+                dns = {"A": mapping(chain, [ip]), "AAAA": mapping(chain, [ip6])}
+                attribution = attribute(chain[0], {"h1": response(ip), "h2": response(ip6),
+                                                    "h3": {"outcome": "skipped"}}, dns, network, registry)
+                self.assertEqual(attribution["state"], "VERIFIED")
+                self.assertTrue(family_match_summary(attribution).startswith(f"{count}/3"))
+                text = "\n".join(dns_attribution_lines(dns, attribution))
+                for protocol in ("H1", "H2"):
+                    self.assertIn(f"{protocol} | Fastly: {expected} (", text)
+                self.assertIn("A: 1 address observed; lookup status: NOERROR", text)
+                self.assertIn("AAAA: 1 address observed; lookup status: NOERROR", text)
+                self.assertIn("CNAME chain: " + (" -> ".join(chain) if len(chain) > 1 else "none observed"), text)
+                self.assertIn("DNS linked to connected IP", text)
+                self.assertIn("H3: NOT_OBSERVED (no usable HTTP response)", text)
+        cases = (
+            ({}, "A lookup not collected"),
+            ({"A": mapping(["example.com"], [], "SERVFAIL", "SERVFAIL")}, "A mapping unavailable: SERVFAIL"),
+            ({"A": mapping(["example.com", "edge.map.fastly.net"], [], issue="CNAME loop")}, "A mapping unavailable: CNAME loop"),
+            ({"A": mapping(["example.com"], [])}, "no mapped A addresses observed"),
+            ({"A": mapping(["example.com"], ["192.0.2.20"])}, "connected IP not in mapped A addresses"),
+        )
+        for dns, reason in cases:
+            with self.subTest(reason=reason):
+                attribution = attribute("example.com", {"h1": response(ip)}, dns, network, registry)
+                text = "\n".join(dns_attribution_lines(dns, attribution))
+                self.assertIn("H1 | Fastly: UNAVAILABLE", text)
+                self.assertIn(reason, text)
+                if reason.endswith("SERVFAIL"):
+                    self.assertIn("CNAME chain: not established", text)
+                    self.assertNotIn("CNAME chain: none observed", text)
+                if reason.endswith("CNAME loop"):
+                    self.assertIn("Observed CNAME chain (mapping incomplete)", text)
+
+    def test_verbose_dns_attribution_candidates_and_sanitization(self):
+        registry = load_registry()
+        ip = "192.0.2.10"
+        dns = {"A": {"chain": ["example.com", "edge.map.fastly.net"],
+                     "addresses": [ip], "status": "NOERROR", "issue": None}}
+        network = {"addresses": {ip: {"origins": [{"asns": [54113]}]}}, "descriptions": {}}
+        response = {"metrics": {"remote_ip": ip}, "response_received": True,
+                    "outcome": "response", "headers": {"cf-ray": ["example-XYZ"]}}
+        attr = attribute("example.com", {"h1": response}, dns, network, registry)
+        text = "\n".join(dns_attribution_lines(dns, attr))
+        self.assertIn("H1 | Fastly: MATCH", text)
+        self.assertIn("H1 | Cloudflare (secondary): NO MATCH", text)
+        # Competing ASN, rather than a secondary header-only candidate.
+        network["addresses"][ip]["origins"][0]["asns"] = [13335]
+        attr = attribute("example.com", {"h1": response}, dns, network, registry)
+        self.assertEqual(attr["state"], "CONFLICT")
+        text = "\n".join(dns_attribution_lines(dns, attr))
+        self.assertIn("H1 | Fastly: MATCH", text)
+        self.assertIn("H1 | Cloudflare: NO MATCH", text)
+        dns["A"]["chain"] = ["example.com"]
+        response["headers"] = {}
+        attr = attribute("example.com", {"h1": response}, dns, {"addresses": {}, "descriptions": {}}, registry)
+        text = "\n".join(dns_attribution_lines(dns, attr))
+        self.assertIn("H1 | No registered provider: NO MATCH (no registered DNS signature matched;", text)
+        # Render untrusted fields through the existing terminal sanitizer.
+        row = evidence_matrix(attr["paths"]["h1"])
+        row["rows"][0]["display"] = "bad\x1b[31m"
+        attr["paths"]["h1"]["evidence_matrix"] = row
+        dns["A"]["chain"].append("bad\nname")
+        dns["A"]["status"] = "BAD\rSTATUS"
+        text = "\n".join(dns_attribution_lines(dns, attr))
+        for raw, escaped in (("\x1b", r"\u001b"), ("bad\nname", r"bad\u000aname"),
+                             ("BAD\rSTATUS", r"BAD\u000dSTATUS")):
+            self.assertNotIn(raw, text)
+            self.assertIn(escaped, text)
 
     def test_header_inventory_and_explicit_opt_in(self):
         raw = {"server": ["example"], "x-example-edge": ["edge-a", "edge-b"],

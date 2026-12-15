@@ -6,11 +6,17 @@ build-backend = "setuptools.build_meta"
 name = "whoserves"
 dynamic = ["version"]
 description = "Internet endpoint diagnostics and delivery-network attribution"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = []
 authors = [{name = "Forgotten Kings Consulting, LLC"}]
+
+[project.urls]
+Homepage = "https://www.forgottenkings.net/"
+Repository = "https://github.com/forgottenkingsconsulting/whoserves"
+Documentation = "https://github.com/forgottenkingsconsulting/whoserves/tree/main/docs"
 
 [project.scripts]
 whoserves = "whoserves.cli:main"
